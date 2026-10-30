@@ -1,97 +1,177 @@
-const fs = require("fs");
+const mongoose = require("mongoose");
+const User = require("./../model/userModel");
+const getListQuery = require("../utils/listQuery");
 
-/**
- *
- * GET all users
- * @param {*} res
- */
-const getAllUsers = (req, res) => {
-  fs.readFile(`${__dirname}/../../data/users.json`, "utf8", (err, data) => {
-    if (err) {
-      res
-        .status(500)
-        .json({ status: "failed", message: "Error reading users data" });
-      return;
+const getUserFields = (body) => {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return null;
+  }
+
+  const fields = {};
+  for (const field of ["name", "email", "age", "role"]) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) {
+      fields[field] = body[field];
     }
+  }
 
-    const users = JSON.parse(data);
-    res.status(200).json({ status: "success", data: users });
-  });
+  return fields;
 };
 
-/**
- * Get users by ID
- */
-
-const getUserById = (req, res) => {
-  const userId = req.params.id;
-  fs.readFile(`${__dirname}/../../data/users.json`, "utf8", (err, data) => {
-    if (err) {
-      res
-        .status(500)
-        .json({ status: "failed", message: "Error reading users data" });
-      return;
-    }
-
-    const users = JSON.parse(data);
-    const user = users.find((u) => u.id === userId);
-
-    if (!user) {
-      res.status(404).json({ status: "failed", message: "User not found" });
-      return;
-    }
-
-    res.status(200).json({ status: "success", data: user });
-  });
-};
-
-/**
- * Create a new user
- */
-
-const createUser = (req, res) => {
-  let user = req.body;
-  fs.readFile("users.json", "utf8", (err, data) => {
-    if (err) {
-      res
-        .status(500)
-        .json({ status: "failed", message: "Error reading users data" });
-      return;
-    }
-
-    const users = JSON.parse(data);
-    users.push(user);
-
-    fs.writeFile("users.json", JSON.stringify(users), (err) => {
-      if (err) {
-        res
-          .status(500)
-          .json({ status: "failed", message: "Error writing users data" });
-        return;
-      }
-      res.status(201).json({ status: "success", data: user });
+const sendError = (res, error) => {
+  if (error.name === "ValidationError" || error.name === "CastError") {
+    return res.status(400).json({
+      status: "failed",
+      message: error.message,
     });
+  }
+
+  if (error.code === 11000) {
+    return res.status(409).json({
+      status: "failed",
+      message: "A user with that email already exists",
+    });
+  }
+
+  console.error("User operation failed:", error);
+  return res.status(500).json({
+    status: "failed",
+    message: "An error occurred while processing the user",
   });
 };
 
-/**
- * Patch user by ID
- * @param {*} req
- * @param {*} res
- */
-const updateUser = (req, res) => {
-  res.status(500).json({ status: "failed", message: "Route not yet created" });
+const isValidUserId = (id) => mongoose.isValidObjectId(id);
+
+const getAllUsers = async (req, res) => {
+  const listQuery = getListQuery(req.query, [
+    "name",
+    "email",
+    "age",
+    "role",
+    "createdAt",
+    "updatedAt",
+    "_id",
+  ]);
+  if (listQuery.error) {
+    return res
+      .status(400)
+      .json({ status: "failed", message: listQuery.error });
+  }
+
+  const { page, limit, skip, sort } = listQuery.value;
+  try {
+    const [users, total] = await Promise.all([
+      User.find().sort(sort).skip(skip).limit(limit),
+      User.countDocuments(),
+    ]);
+    const totalPages = Math.ceil(total / limit);
+
+    return res.status(200).json({
+      status: "success",
+      data: users,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1,
+      },
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
 };
 
-/**
- * Delete User by ID
- * @param {*} req
- * @param {*} res
- */
+const getUserById = async (req, res) => {
+  if (!isValidUserId(req.params.id)) {
+    return res
+      .status(400)
+      .json({ status: "failed", message: "Invalid user ID" });
+  }
 
-const deleteUser = (req, res) => {
-  res.status(500).json({ status: "failed", message: "Route not yet created" });
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) {
+      return res
+        .status(404)
+        .json({ status: "failed", message: "User not found" });
+    }
+
+    return res.status(200).json({ status: "success", data: user });
+  } catch (error) {
+    return sendError(res, error);
+  }
 };
+
+const createUser = async (req, res) => {
+  const fields = getUserFields(req.body);
+  if (fields === null) {
+    return res
+      .status(400)
+      .json({ status: "failed", message: "A user object is required" });
+  }
+
+  try {
+    const user = await User.create(fields);
+    return res.status(201).json({ status: "success", data: user });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const updateUser = async (req, res) => {
+  if (!isValidUserId(req.params.id)) {
+    return res
+      .status(400)
+      .json({ status: "failed", message: "Invalid user ID" });
+  }
+
+  const fields = getUserFields(req.body);
+  if (fields === null || Object.keys(fields).length === 0) {
+    return res.status(400).json({
+      status: "failed",
+      message: "At least one of name, email, or age must be provided",
+    });
+  }
+
+  try {
+    const user = await User.findByIdAndUpdate(req.params.id, fields, {
+      new: true,
+      runValidators: true,
+    });
+    if (!user) {
+      return res
+        .status(404)
+        .json({ status: "failed", message: "User not found" });
+    }
+
+    return res.status(200).json({ status: "success", data: user });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const deleteUser = async (req, res) => {
+  if (!isValidUserId(req.params.id)) {
+    return res
+      .status(400)
+      .json({ status: "failed", message: "Invalid user ID" });
+  }
+
+  try {
+    const user = await User.findByIdAndDelete(req.params.id);
+    if (!user) {
+      return res
+        .status(404)
+        .json({ status: "failed", message: "User not found" });
+    }
+
+    return res.status(200).json({ status: "success", data: user });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 module.exports = {
   getAllUsers,
   getUserById,

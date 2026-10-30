@@ -1,5 +1,8 @@
-const fs = require("fs");
 const express = require("express");
+const {
+  authenticateToken,
+  authorizeRoles,
+} = require("../middleware/authMiddleware");
 const {
   getAllUsers,
   getUserById,
@@ -14,7 +17,10 @@ const router = express.Router();
  * User route /api/v1/users
  */
 
-router.route("/").get(getAllUsers).post(createUser);
+router
+  .route("/")
+  .get(authenticateToken, authorizeRoles("admin"), getAllUsers)
+  .post(createUser);
 
 router.route("/:id").get(getUserById).patch(updateUser).delete(deleteUser);
 
