@@ -8,5 +8,15 @@
   </head>
   <body>
     <h1>Hello from the Server</h1>
+    <h2>Users</h2>
+    <% if (users.length === 0) { %>
+      <p>No users found.</p>
+    <% } else { %>
+      <ul>
+        <% users.forEach(user => { %>
+          <li><%= user.name %></li>
+        <% }); %>
+      </ul>
+    <% } %>
   </body>
 </html>
